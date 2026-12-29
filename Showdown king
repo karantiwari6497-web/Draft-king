@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Draft Showdown Prototype</title>
+  <style>
+    :root {
+      --bg: #0f1218;
+      --panel: #181d27;
+      --card: #222938;
+      --accent: #ff5a36;
+      --blue: #38bdf8;
+      --gold: #facc15;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column; align-items: center; min-height: 100vh; padding: 16px; gap: 14px; }
+    h1 { margin: 0; font-size: 1.4rem; letter-spacing: 0.5px; }
+    .topbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: center; background: var(--panel); padding: 10px 16px; border-radius: 12px; width: 100%; max-width: 920px; }
+    .pill { background: var(--card); padding: 6px 12px; border-radius: 999px; font-size: 0.9rem; }
+    button { background: var(--accent); color: #fff; border: none; padding: 9px 14px; border-radius: 8px; font-weight: 700; cursor: pointer; }
+    button.secondary { background: var(--card); color: var(--text); border: 1px solid #374151; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    canvas { background: linear-gradient(180deg, #1b2230 0%, #121620 100%); border: 2px solid #2f384b; border-radius: 14px; width: 100%; max-width: 920px; height: 340px; }
+    .draft-area { width: 100%; max-width: 920px; background: var(--panel); padding: 14px; border-radius: 12px; display: flex; flex-direction: column; gap: 12px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .card { background: var(--card); border: 1px solid #374151; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; transition: transform 0.12s, border-color 0.12s; }
+    .card:hover { transform: translateY(-2px); border-color: var(--gold); }
+    .tag { display: inline-block; font-size: 0.72rem; text-transform: uppercase; padding: 2px 7px; border-radius: 6px; background: #111827; color: var(--gold); width: fit-content; }
+    .slots { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .slot { background: #111622; border: 1px dashed #4b5563; border-radius: 8px; padding: 6px 10px; font-size: 0.85rem; }
+    .status { font-weight: 700; color: var(--gold); min-height: 22px; }
+  </style>
+</head>
+<body>
+  <h1>DRAFT SHOWDOWN — Spartheus Prototype</h1>
+  <div class="topbar">
+    <div class="pill" id="roundInfo">Draw: 1 / 3</div>
+    <div class="pill" id="picksInfo">Picks: 0 / 3</div>
+    <div class="pill" id="synergyInfo">Synergy: None</div>
+    <button class="secondary" id="rerollBtn">Reroll (1)</button>
+    <button id="fightBtn" disabled>SHOWDOWN!</button>
+    <button class="secondary" id="resetBtn">Reset</button>
+  </div>
+
+  <canvas id="arena" width="920" height="340"></canvas>
+
+  <div class="draft-area">
+    <div class="status" id="statusText">Apne 3 cards draft karo (Evil Spartheus build ready hai).</div>
+    <div class="slots" id="pickedSlots"></div>
+    <div class="cards" id="draftCards"></div>
+  </div>
+
+  <script>
+    const CARD_POOL = [
+      { id: "volley", name: "Archer Volley", tag: "ranged", desc: "Spawns 3 fast archers + arrow barrage." },
+      { id: "tnt", name: "TNT Barrel", tag: "aoe", desc: "Heavy AoE blast on enemy frontliners." },
+      { id: "swarm", name: "Goose Swarm", tag: "swarm", desc: "Spawns 5 chaotic melee geese." },
+      { id: "aegis", name: "Iron Phalanx", tag: "bruiser", desc: "Boosts Spartheus HP & gives shield." },
+      { id: "frenzy", name: "Blood Rush", tag: "bruiser", desc: "+45% attack speed & cleave." },
+      { id: "shock", name: "Chain Bolt", tag: "ranged", desc: "Zap + stun pulse on spawn." }
+    ];
+
+    const canvas = document.getElementById("arena");
+    const ctx = canvas.getContext("2d");
+
+    let state = {};
+    let animId = null;
+
+    function resetGame() {
+      cancelAnimationFrame(animId);
+      state = {
+        draw: 1,
+        maxDraws: 3,
+        maxPicks: 3,
+        rerolls: 1,
+        picks: [],
+        offered: [],
+        phase: "draft", // draft | combat | done
+        units: [],
+        projectiles: [],
+        particles: [],
+        shake: 0,
+        hitStop: 0,
+        winner: null
+      };
+      rollOffer();
+      renderUI();
+      drawArena();
+    }
+
+    function rollOffer() {
+      const shuffled = [...CARD_POOL].sort(() => Math.random() - 0.5);
+      state.offered = shuffled.slice(0, 3);
+    }
+
+    function getSynergy(cards) {
+      const counts = {};
+      cards.forEach(c => counts[c.tag] = (counts[c.tag] || 0) + 1);
+      const active = Object.entries(counts).filter(([, n]) => n >= 2).map(([t]) => `${t.toUpperCase()} x2`);
+      return active.length ? active.join(", ") : "None";
+    }
+
+    function pickCard(card) {
+      if (state.phase !== "draft" || state.picks.length >= state.maxPicks) return;
+      state.picks.push(card);
+      if (state.picks.length < state.maxPicks && state.draw < state.maxDraws) {
+        state.draw++;
+        rollOffer();
+      } else {
+        state.offered = [];
+        document.getElementById("statusText").textContent = "Roster ready! SHOWDOWN! dabao.";
+      }
+      renderUI();
+    }
+
+    function spawnSide(side, cards) {
+      const isLeft = side === "left";
+      const baseX = isLeft ? 150 : canvas.width - 150;
+      const color = isLeft ? "#38bdf8" : "#ff5a36";
+      const syn = getSynergy(cards);
+
+      // Commander (Evil Spartheus style bruiser)
+      let hpBonus = syn.includes("BRUISER") ? 140 : 0;
+      let spdMult = syn.includes("BRUISER") ? 1.35 : 1;
+
+      state.units.push({
+        side, name: isLeft ? "Spartheus" : "Rival Boss",
+        x: baseX, y: 170, r: 22, hp: 380 + hpBonus, maxHp: 380 + hpBonus,
+        atk: 34, cd: 0, rate: 0.9 * spdMult, speed: 55, color, type: "boss", flash: 0
+      });
+
+      cards.forEach((c, idx) => {
+        if (c.tag === "swarm") {
+          for (let i = 0; i < 5; i++) {
+            state.units.push({
+              side, name: "Goose", x: baseX + (isLeft ? -35 : 35),
+              y: 70 + i * 48, r: 10, hp: 55, maxHp: 55,
+              atk: 14, cd: 0.2 * i, rate: 1.3, speed: 95, color, type: "melee", flash: 0
+            });
+          }
+        } else if (c.tag === "ranged") {
+          for (let i = 0; i < 2; i++) {
+            state.units.push({
+              side, name: "Archer", x: baseX + (isLeft ? -60 : 60),
+              y: 100 + idx * 55 + i * 32, r: 11, hp: 75, maxHp: 75,
+              atk: 22, cd: 0.4, rate: 1.1, speed: 20, color, type: "ranged", flash: 0
+            });
+          }
+        } else {
+          state.units.push({
+            side, name: c.name.split(" ")[0], x: baseX + (isLeft ? 25 : -25),
+            y: 95 + idx * 72, r: 15, hp: 140, maxHp: 140,
+            atk: c.tag === "aoe" ? 48 : 26, cd: 0.5, rate: 0.8, speed: 65, color,
+            type: c.tag === "aoe" ? "bomber" : "melee", flash: 0
+          });
+        }
+      });
+    }
+
+    function startShowdown() {
+      state.phase = "combat";
+      state.units = [];
+      state.projectiles = [];
+      state.particles = [];
+      state.winner = null;
+
+      const enemyCards = [...CARD_POOL].sort(() => Math.random() - 0.5).slice(0, 3);
+      spawnSide("left", state.picks);
+      spawnSide("right", enemyCards);
+
+      document.getElementById("statusText").textContent = "SHOWDOWN LIVE!";
+      renderUI();
+
+      let last = performance.now();
+      function loop(now) {
+        const rawDt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        if (state.hitStop > 0) {
+          state.hitStop -= rawDt;
+        } else {
+          updateCombat(rawDt);
+        }
+        drawArena();
+        if (state.phase === "combat") {
+          animId = requestAnimationFrame(loop);
+        }
+      }
+      animId = requestAnimationFrame(loop);
+    }
+
+    function burst(x, y, color, count = 10) {
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const sp = 40 + Math.random() * 140;
+        state.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.35 + Math.random() * 0.25, color });
+      }
+    }
+
+    function updateCombat(dt) {
+      const leftAlive = state.units.filter(u => u.side === "left" && u.hp > 0);
+      const rightAlive = state.units.filter(u => u.side === "right" && u.hp > 0);
+
+      if (!leftAlive.length || !rightAlive.length) {
+        state.phase = "done";
+        state.winner = leftAlive.length ? "VICTORY (Spartheus)" : "DEFEAT (Rival)";
+        document.getElementById("statusText").textContent = `${state.winner}! Reset dabake naya build try karo.`;
+        renderUI();
+        return;
+      }
+
+      for (const u of state.units) {
+        if (u.hp <= 0) continue;
+        u.flash = Math.max(0, u.flash - dt * 6);
+        const enemies = u.side === "left" ? rightAlive : leftAlive;
+        let target = enemies[0];
+        let bestDist = Infinity;
+        for (const e of enemies) {
+          const d = Math.hypot(e.x - u.x, e.y - u.y);
+          if (d < bestDist) { bestDist = d; target = e; }
+        }
+        if (!target) continue;
+
+        const range = u.type === "ranged" ? 260 : 42;
+        if (bestDist > range) {
+          const ang = Math.atan2(target.y - u.y, target.x - u.x);
+          u.x += Math.cos(ang) * u.speed * dt;
+          u.y += Math.sin(ang) * u.speed * dt;
+        } else {
+          u.cd -= dt;
+          if (u.cd <= 0) {
+            u.cd = 1 / u.rate;
+            if (u.type === "ranged") {
+              const ang = Math.atan2(target.y - u.y, target.x - u.x);
+              state.projectiles.push({ side: u.side, x: u.x, y: u.y, vx: Math.cos(ang) * 340, vy: Math.sin(ang) * 340, dmg: u.atk, life: 1.2 });
+            } else {
+              target.hp -= u.atk;
+              target.flash = 1;
+              burst(target.x, target.y, u.color, u.type === "bomber" ? 18 : 7);
+              if (u.type === "bomber") {
+                state.shake = 9;
+                state.hitStop = 0.04;
+                for (const e of enemies) {
+                  if (Math.hypot(e.x - target.x, e.y - target.y) < 85) {
+                    e.hp -= u.atk * 0.6;
+                    e.flash = 1;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      for (const p of state.projectiles) {
+        if (p.life <= 0) continue;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.life -= dt;
+        for (const u of state.units) {
+          if (u.hp > 0 && u.side !== p.side && Math.hypot(u.x - p.x, u.y - p.y) < u.r + 6) {
+            u.hp -= p.dmg;
+            u.flash = 1;
+            burst(p.x, p.y, "#facc15", 6);
+            p.life = 0;
+            break;
+          }
+        }
+      }
+      state.projectiles = state.projectiles.filter(p => p.life > 0);
+
+      for (const pt of state.particles) {
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.life -= dt;
+      }
+      state.particles = state.particles.filter(pt => pt.life > 0);
+      state.shake = Math.max(0, state.shake - dt * 28);
+    }
+
+    function drawArena() {
+      ctx.save();
+      if (state.shake > 0) {
+        ctx.translate((Math.random() - 0.5) * state.shake, (Math.random() - 0.5) * state.shake);
+      }
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Center line
+      ctx.strokeStyle = "rgba(255,255,255,0.08)";
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.moveTo(canvas.width / 2, 20);
+      ctx.lineTo(canvas.width / 2, canvas.height - 20);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const u of state.units) {
+        if (u.hp <= 0) continue;
+        ctx.beginPath();
+        ctx.arc(u.x, u.y, u.r, 0, Math.PI * 2);
+        ctx.fillStyle = u.flash > 0.2 ? "#ffffff" : u.color;
+        ctx.fill();
+        ctx.lineWidth = u.type === "boss" ? 3 : 1.5;
+        ctx.strokeStyle = "#0f1218";
+        ctx.stroke();
+
+        // HP bar
+        const w = u.r * 2;
+        ctx.fillStyle = "#111827";
+        ctx.fillRect(u.x - u.r, u.y - u.r - 10, w, 5);
+        ctx.fillStyle = "#22c55e";
+        ctx.fillRect(u.x - u.r, u.y - u.r - 10, w * Math.max(0, u.hp / u.maxHp), 5);
+      }
+
+      for (const p of state.projectiles) {
+        ctx.fillStyle = "#facc15";
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      for (const pt of state.particles) {
+        ctx.globalAlpha = Math.max(0, pt.life * 2);
+        ctx.fillStyle = pt.color;
+        ctx.fillRect(pt.x, pt.y, 4, 4);
+      }
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    function renderUI() {
+      document.getElementById("roundInfo").textContent = `Draw: ${state.draw} / ${state.maxDraws}`;
+      document.getElementById("picksInfo").textContent = `Picks: ${state.picks.length} / ${state.maxPicks}`;
+      document.getElementById("synergyInfo").textContent = `Synergy: ${getSynergy(state.picks)}`;
+
+      const rerollBtn = document.getElementById("rerollBtn");
+      rerollBtn.textContent = `Reroll (${state.rerolls})`;
+      rerollBtn.disabled = state.phase !== "draft" || state.rerolls <= 0 || state.picks.length >= state.maxPicks;
+
+      document.getElementById("fightBtn").disabled = state.phase !== "draft" || state.picks.length < state.maxPicks;
+
+      const slotsEl = document.getElementById("pickedSlots");
+      slotsEl.innerHTML = "";
+      for (let i = 0; i < state.maxPicks; i++) {
+        const div = document.createElement("div");
+        div.className = "slot";
+        div.textContent = state.picks[i] ? `${i + 1}. ${state.picks[i].name}` : `${i + 1}. Empty`;
+        slotsEl.appendChild(div);
+      }
+
+      const cardsEl = document.getElementById("draftCards");
+      cardsEl.innerHTML = "";
+      state.offered.forEach(card => {
+        const div = document.createElement("div");
+        div.className = "card";
+        div.innerHTML = `<span class="tag">${card.tag}</span><strong>${card.name}</strong><small style="color:#9ca3af">${card.desc}</small>`;
+        div.onclick = () => pickCard(card);
+        cardsEl.appendChild(div);
+      });
+    }
+
+    document.getElementById("rerollBtn").onclick = () => {
+      if (state.rerolls > 0 && state.phase === "draft") {
+        state.rerolls--;
+        rollOffer();
+        renderUI();
+      }
+    };
+    document.getElementById("fightBtn").onclick = startShowdown;
+    document.getElementById("resetBtn").onclick = resetGame;
+
+    resetGame();
+  </script>
+</body>
+</html>
